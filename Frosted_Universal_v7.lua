@@ -13,8 +13,18 @@ local lp = Players.LocalPlayer
 local pg = lp:WaitForChild("PlayerGui")
 local GuiParent = (gethui and gethui()) or game:GetService("CoreGui") or pg
 
+local _env = (typeof(getgenv) == "function" and getgenv()) or _G
+if type(_env.FROST_HUB_CLEANUP) == "function" then
+    pcall(_env.FROST_HUB_CLEANUP)
+end
 if GuiParent:FindFirstChild("FROST_HUB_UI") then
     GuiParent:FindFirstChild("FROST_HUB_UI"):Destroy()
+end
+
+local Connections = {}
+local function TrackConn(conn)
+    if conn then table.insert(Connections, conn) end
+    return conn
 end
 
 local FISHMAN_ENTRY = CFrame.new(61128.38, 18.88, 1579.15)
@@ -23,7 +33,7 @@ local CHESTS_FOLDER_NAME = "Chests"
 local bossList = {
     "Gorilla King", "The Gorilla King", "Bobby", "Yeti", "Flamingo", "Diamond",
     "Fishman Lord", "Warden", "Chief Warden", "Thunder God", "MobBoss", "Mob Leader",
-    "Vice Admiral", "Saber Expert", "Galley Captain", "Wysper", "Magma Admiral", "Cyborg",
+    "Vice Admiral", "Saber Expert" , "Wysper", "Magma Admiral", "Cyborg",
     "The Saw", "Greybeard", "Swan", "Don Swan", "Darkbeard", "Order", "Jeremy", "Fajita",
     "Smoke Admiral", "Awakened Ice Admiral", "Tide Keeper"
 }
@@ -387,35 +397,80 @@ fadeOut:Play()
 fadeOut.Completed:Wait()
 LoadFrame:Destroy()
 
+local function ClampGuiToViewport(guiObject, targetPos)
+    local cam = Workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    local size = guiObject.AbsoluteSize
+    local w = (size.X > 0) and size.X or guiObject.Size.X.Offset
+    local h = (size.Y > 0) and size.Y or guiObject.Size.Y.Offset
+    local absX = targetPos.X.Scale * vp.X + targetPos.X.Offset
+    local absY = targetPos.Y.Scale * vp.Y + targetPos.Y.Offset
+    local pad = 6
+    local maxX = math.max(pad, vp.X - w - pad)
+    local maxY = math.max(pad, vp.Y - h - pad)
+    return UDim2.new(0, math.floor(math.clamp(absX, pad, maxX)), 0, math.floor(math.clamp(absY, pad, maxY)))
+end
+
 local function MakeDraggable(guiObject, dragHandle, onMovedCallback)
     dragHandle = dragHandle or guiObject
-    local dragging, dragInput, dragStart, startPos, moved
-    dragHandle.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+    local dragging = false
+    local activeInput = nil
+    local dragStart = nil
+    local startAbs = nil
+    local moved = false
+    local dragTween = nil
+    local endConn = nil
+
+    local function stopDrag()
+        if not dragging then return end
+        dragging = false
+        activeInput = nil
+        if endConn then
+            endConn:Disconnect()
+            endConn = nil
+        end
+        if onMovedCallback then onMovedCallback(moved) end
+    end
+
+    TrackConn(dragHandle.InputBegan:Connect(function(input)
+        if dragging then return end
+        local isMouse = (input.UserInputType == Enum.UserInputType.MouseButton1)
+        local isTouch = (input.UserInputType == Enum.UserInputType.Touch)
+        if isMouse or isTouch then
             dragging = true
+            activeInput = input
             moved = false
             dragStart = input.Position
-            startPos = guiObject.Position
-            input.Changed:Connect(function()
+            startAbs = guiObject.AbsolutePosition
+            if endConn then endConn:Disconnect() end
+            endConn = input.Changed:Connect(function()
                 if input.UserInputState == Enum.UserInputState.End then
-                    dragging = false
-                    if onMovedCallback then onMovedCallback(moved) end
+                    stopDrag()
                 end
             end)
         end
-    end)
-    dragHandle.InputChanged:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-            dragInput = input
+    end))
+
+    TrackConn(UserInputService.InputChanged:Connect(function(input)
+        if not dragging or not dragStart or not startAbs then return end
+        local matches = (input == activeInput)
+            or (activeInput and activeInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+        if not matches then return end
+
+        local delta = input.Position - dragStart
+        if delta.Magnitude > 5 then moved = true end
+        local rawTarget = UDim2.new(0, startAbs.X + delta.X, 0, startAbs.Y + delta.Y)
+        local clamped = ClampGuiToViewport(guiObject, rawTarget)
+        if dragTween then dragTween:Cancel() end
+        dragTween = TweenService:Create(guiObject, TweenInfo.new(0.05, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Position = clamped })
+        dragTween:Play()
+    end))
+
+    TrackConn(UserInputService.InputEnded:Connect(function(input)
+        if dragging and input == activeInput then
+            stopDrag()
         end
-    end)
-    UserInputService.InputChanged:Connect(function(input)
-        if input == dragInput and dragging then
-            local delta = input.Position - dragStart
-            if delta.Magnitude > 6 then moved = true end
-            guiObject.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-        end
-    end)
+    end))
 end
 
 local ToggleBtn = Instance.new("TextButton")
@@ -552,11 +607,11 @@ ToggleBtn.Activated:Connect(function()
     SetMenuOpen(not State.MenuOpen)
 end)
 
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
+TrackConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
     if not gameProcessed and input.KeyCode == Enum.KeyCode.RightShift then
         SetMenuOpen(not State.MenuOpen)
     end
-end)
+end))
 
 local function isPointerOverMenu()
     local ok, mPos = pcall(function() return UserInputService:GetMouseLocation() end)
@@ -581,24 +636,28 @@ Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, 14)
 MakeDraggable(MainFrame, TopBar)
 
 local TopTitle = Instance.new("TextLabel")
-TopTitle.Size = UDim2.new(0.55, 0, 1, 0)
+TopTitle.Size = UDim2.new(1, -206, 1, 0)
 TopTitle.Position = UDim2.new(0, 12, 0, 0)
 TopTitle.BackgroundTransparency = 1
 TopTitle.Text = detectIsMobile() and "FROST HUB [Mobile]" or "FROST HUB [PC • RightShift]"
 TopTitle.TextSize = 12.5
 TopTitle.TextColor3 = Theme.Cyan
 TopTitle.TextXAlignment = Enum.TextXAlignment.Left
+TopTitle.TextTruncate = Enum.TextTruncate.AtEnd
+TopTitle.Active = false
 TopTitle.Parent = TopBar
 SetFont(TopTitle, true)
 
 local StatusPill = Instance.new("TextLabel")
-StatusPill.Size = UDim2.new(0, 188, 0, 22)
-StatusPill.Position = UDim2.new(1, -198, 0.5, -11)
+StatusPill.Size = UDim2.new(0, 180, 0, 22)
+StatusPill.Position = UDim2.new(1, -188, 0.5, -11)
 StatusPill.BackgroundColor3 = Theme.GlassCard
 StatusPill.BackgroundTransparency = 0.42
 StatusPill.Text = "Sẵn sàng"
 StatusPill.TextSize = 10.5
 StatusPill.TextColor3 = Theme.Text
+StatusPill.TextTruncate = Enum.TextTruncate.AtEnd
+StatusPill.Active = false
 StatusPill.Parent = TopBar
 SetFont(StatusPill, false)
 Instance.new("UICorner", StatusPill).CornerRadius = UDim.new(1, 0)
@@ -642,30 +701,54 @@ ResizeHandle.Parent = MainFrame
 Instance.new("UICorner", ResizeHandle).CornerRadius = UDim.new(0, 5)
 SetFont(ResizeHandle, true)
 
-local resizing, resizeStart, startSize = false, nil, nil
-ResizeHandle.InputBegan:Connect(function(input)
+local resizing, resizeInput, resizeStart, startSize, resizeEndConn = false, nil, nil, nil, nil
+local function stopResize()
+    resizing = false
+    resizeInput = nil
+    if resizeEndConn then
+        resizeEndConn:Disconnect()
+        resizeEndConn = nil
+    end
+end
+
+TrackConn(ResizeHandle.InputBegan:Connect(function(input)
+    if resizing then return end
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
         resizing = true
+        resizeInput = input
         resizeStart = input.Position
-        startSize = MainFrame.Size
-        input.Changed:Connect(function()
+        startSize = MainFrame.AbsoluteSize
+        if resizeEndConn then resizeEndConn:Disconnect() end
+        resizeEndConn = input.Changed:Connect(function()
             if input.UserInputState == Enum.UserInputState.End then
-                resizing = false
+                stopResize()
             end
         end)
     end
-end)
+end))
 
-UserInputService.InputChanged:Connect(function(input)
-    if resizing and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local delta = input.Position - resizeStart
-        local cam = Workspace.CurrentCamera
-        local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-        local newW = math.floor(math.clamp(startSize.X.Offset + delta.X, 300, vp.X - 20))
-        local newH = math.floor(math.clamp(startSize.Y.Offset + delta.Y, 210, vp.Y - 40))
-        MainFrame.Size = UDim2.new(0, newW, 0, newH)
+TrackConn(UserInputService.InputChanged:Connect(function(input)
+    if not resizing or not resizeStart or not startSize then return end
+    local matches = (input == resizeInput)
+        or (resizeInput and resizeInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement)
+    if not matches then return end
+
+    local delta = input.Position - resizeStart
+    local cam = Workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    local absPos = MainFrame.AbsolutePosition
+    local maxW = math.max(300, vp.X - absPos.X - 6)
+    local maxH = math.max(210, vp.Y - absPos.Y - 6)
+    local newW = math.floor(math.clamp(startSize.X + delta.X, 300, maxW))
+    local newH = math.floor(math.clamp(startSize.Y + delta.Y, 210, maxH))
+    MainFrame.Size = UDim2.new(0, newW, 0, newH)
+end))
+
+TrackConn(UserInputService.InputEnded:Connect(function(input)
+    if resizing and input == resizeInput then
+        stopResize()
     end
-end)
+end))
 
 local UIAnimFast = TweenInfo.new(0.14, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
 local UIAnimSmooth = TweenInfo.new(0.24, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
@@ -692,7 +775,12 @@ local function BindButtonAnim(btn)
         TweenService:Create(sc, UIAnimFast, { Scale = 0.96 }):Play()
     end)
     btn.MouseButton1Up:Connect(function()
-        TweenService:Create(sc, UIAnimFast, { Scale = 1.03 }):Play()
+        TweenService:Create(sc, UIAnimFast, { Scale = 1.0 }):Play()
+    end)
+    btn.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            TweenService:Create(sc, UIAnimFast, { Scale = 1.0 }):Play()
+        end
     end)
 end
 
@@ -919,27 +1007,16 @@ local function AddCollapsibleDropdown(page, headerText, getItemsFunc, getLabel, 
     hdrBtn.Parent = wrap
     SetFont(hdrBtn, true)
 
-    local useScroll = (#items > 4)
-    local container
-    if useScroll then
-        local sc = Instance.new("ScrollingFrame")
-        sc.Size = UDim2.new(1, -12, 0, 108)
-        sc.Position = UDim2.new(0, 6, 0, 38)
-        sc.BackgroundTransparency = 1
-        sc.ScrollBarThickness = 3
-        sc.ScrollBarImageColor3 = Theme.Cyan
-        sc.AutomaticCanvasSize = Enum.AutomaticSize.Y
-        sc.CanvasSize = UDim2.new(0, 0, 0, 0)
-        sc.Parent = wrap
-        container = sc
-    else
-        local fr = Instance.new("Frame")
-        fr.Size = UDim2.new(1, -12, 0, 120)
-        fr.Position = UDim2.new(0, 6, 0, 38)
-        fr.BackgroundTransparency = 1
-        fr.Parent = wrap
-        container = fr
-    end
+    hdrBtn.TextTruncate = Enum.TextTruncate.AtEnd
+    local container = Instance.new("ScrollingFrame")
+    container.Size = UDim2.new(1, -12, 0, 112)
+    container.Position = UDim2.new(0, 6, 0, 38)
+    container.BackgroundTransparency = 1
+    container.ScrollBarThickness = 3
+    container.ScrollBarImageColor3 = Theme.Cyan
+    container.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    container.CanvasSize = UDim2.new(0, 0, 0, 0)
+    container.Parent = wrap
     Instance.new("UIListLayout", container).Padding = UDim.new(0, 4)
 
     local open = false
@@ -968,10 +1045,9 @@ local function AddCollapsibleDropdown(page, headerText, getItemsFunc, getLabel, 
             if ch:IsA("TextButton") then ch:Destroy() end
         end
         local list = getItemsFunc()
-        if not useScroll then
-            expandedH = 42 + (#list * 32)
-            container.Size = UDim2.new(1, -12, 0, #list * 32)
-        end
+        local listH = math.min(math.max(32, #list * 32), 112)
+        expandedH = 42 + listH
+        container.Size = UDim2.new(1, -12, 0, listH)
         for _, item in ipairs(list) do
             local lblText = getLabel(item)
             local isSel = (lblText == currentLabel)
@@ -1183,7 +1259,7 @@ local function tpTo(hrp, goalPos, lookDown90, dt)
         local delta = goalPos - hrp.Position
         if delta.Magnitude > 6 then
             local spd = math.clamp(State.FlySpeed, 100, 400)
-            local stepDt = math.clamp(dt or 0.03, 0.005, 0.1)
+            local stepDt = math.clamp(dt or 0.03, 0.005, 0.05)
             local nextPos = hrp.Position + (delta.Unit * math.min(delta.Magnitude, spd * stepDt))
             hrp.CFrame = CFrame.new(nextPos)
             return false
@@ -1812,7 +1888,7 @@ end
 local function isCandyNpcModel(m)
     if not m or not m:IsA("Model") or m == lp.Character or Players:GetPlayerFromCharacter(m) then return false end
     if isStrictCandyName(m.Name) then return true end
-    local pr = m:FindFirstChildOfClass("ProximityPrompt", true)
+    local pr = m:FindFirstChildWhichIsA("ProximityPrompt", true)
     if pr and (isStrictCandyName(pr.ObjectText) or isStrictCandyName(pr.ActionText)) then
         return true
     end
@@ -1943,9 +2019,9 @@ local function fireCandyAction(actionType)
         local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
         local nRoot = npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChild("Head") or npc.PrimaryPart
         if hrp and nRoot and (hrp.Position - nRoot.Position).Magnitude <= 25 then
-            local pr = npc:FindFirstChildOfClass("ProximityPrompt", true)
+            local pr = npc:FindFirstChildWhichIsA("ProximityPrompt", true)
             if pr and typeof(fireproximityprompt) == "function" then pcall(fireproximityprompt, pr) end
-            local cd = npc:FindFirstChildOfClass("ClickDetector", true)
+            local cd = npc:FindFirstChildWhichIsA("ClickDetector", true)
             if cd and typeof(fireclickdetector) == "function" then pcall(fireclickdetector, cd) end
         end
     end
@@ -2027,7 +2103,7 @@ local function touchAndOpenChest(hrp, chestObj, chestPart)
         pcall(firetouchinterest, hrp, chestPart, 0)
         pcall(firetouchinterest, hrp, chestPart, 1)
     end
-    local pr = chestObj:FindFirstChildOfClass("ProximityPrompt", true)
+    local pr = chestObj:FindFirstChildWhichIsA("ProximityPrompt", true)
     if pr and typeof(fireproximityprompt) == "function" then
         pcall(fireproximityprompt, pr)
     end
@@ -2225,7 +2301,7 @@ local function disableCameraShakerModule()
     end
 end
 
-RunService.RenderStepped:Connect(function()
+TrackConn(RunService.RenderStepped:Connect(function()
     if State.NoCameraShake then
         local char = lp.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -2246,13 +2322,13 @@ RunService.RenderStepped:Connect(function()
             end
         end
     end
-end)
+end))
 
 local lastQ, lastAtk, lastCd, lastStat, lastCandyRoll = 0, 0, 0, 0, 0
 local cachedMob, cachedRoot = nil, nil
 local questBusy, statBusy = false, false
 
-RunService.Heartbeat:Connect(function(dt)
+TrackConn(RunService.Heartbeat:Connect(function(dt)
     local now = os.clock()
     if State.NoCooldown and (now - lastCd >= 0.5) then
         lastCd = now
@@ -2319,7 +2395,7 @@ RunService.Heartbeat:Connect(function(dt)
             if tpTo(hrp, r.Position + Vector3.new(0, 3, 0), false, dt) then
                 State.FlyToCandyNpc = false
                 StatusPill.Text = "Đã tới NPC Kẹo!"
-                local pr = State.CandyNpcTarget:FindFirstChildOfClass("ProximityPrompt", true)
+                local pr = State.CandyNpcTarget:FindFirstChildWhichIsA("ProximityPrompt", true)
                 if pr and typeof(fireproximityprompt) == "function" then pcall(fireproximityprompt, pr) end
             else
                 StatusPill.Text = "Đang di chuyển tới NPC Kẹo..."
@@ -2374,7 +2450,7 @@ RunService.Heartbeat:Connect(function(dt)
                     pcall(firetouchinterest, hrp, fruitPart, 0)
                     pcall(firetouchinterest, hrp, fruitPart, 1)
                 end
-                local pr = fruitObj:FindFirstChildOfClass("ProximityPrompt", true)
+                local pr = fruitObj:FindFirstChildWhichIsA("ProximityPrompt", true)
                 if pr and typeof(fireproximityprompt) == "function" then
                     pcall(fireproximityprompt, pr)
                 end
@@ -2540,7 +2616,7 @@ RunService.Heartbeat:Connect(function(dt)
         lastAtk = now
         performAttack(tool, cachedMob, cachedRoot)
     end
-end)
+end))
 
 task.spawn(function()
     while ScreenGui.Parent do
@@ -2608,7 +2684,8 @@ end
 local function RefreshESP()
     for _, c in ipairs(espConns) do pcall(function() c:Disconnect() end) end
     espConns = {}
-    if espFolder then espFolder:Destroy() end
+    if espFolder then espFolder:Destroy(); espFolder = nil end
+    if not State.ESP_Player and not State.ESP_Boss then return end
     espFolder = Instance.new("Folder")
     espFolder.Name = "FROST_ESP"
     espFolder.Parent = Workspace
@@ -2693,32 +2770,43 @@ local function BuyItem(itemName, ...)
 end
 
 local ConfigInfoLabel = nil
-local function ApplyPlatformLayout(mode)
+local function ApplyPlatformLayout(mode, preservePosition)
     if mode then State.PlatformMode = mode end
     local mobile, mSize, mPos, btnSz, sideW = getTargetMenuMetrics()
     if State.MenuOpen then
         MainFrame.Size = mSize
     end
-    MainFrame.Position = mPos
+    if preservePosition then
+        MainFrame.Position = ClampGuiToViewport(MainFrame, MainFrame.Position)
+        ToggleBtn.Position = ClampGuiToViewport(ToggleBtn, ToggleBtn.Position)
+    else
+        MainFrame.Position = ClampGuiToViewport(MainFrame, mPos)
+        ToggleBtn.Position = mobile and UDim2.new(0.02, 0, 0.10, 0) or UDim2.new(0.03, 0, 0.22, 0)
+    end
     ToggleBtn.Size = UDim2.new(0, btnSz, 0, btnSz)
-    ToggleBtn.Position = mobile and UDim2.new(0.02, 0, 0.10, 0) or UDim2.new(0.03, 0, 0.22, 0)
     Sidebar.Size = UDim2.new(0, sideW, 1, -44)
     PageContainer.Size = UDim2.new(1, -(sideW + 16), 1, -46)
     PageContainer.Position = UDim2.new(0, sideW + 10, 0, 41)
+    local pillW = mobile and 132 or 180
+    StatusPill.Size = UDim2.new(0, pillW, 0, 22)
+    StatusPill.Position = UDim2.new(1, -(pillW + 8), 0.5, -11)
+    TopTitle.Size = UDim2.new(1, -(pillW + 26), 1, 0)
     TopTitle.Text = mobile and "FROST HUB [Mobile]" or "FROST HUB [PC • RightShift]"
 end
 
 local resizePending = false
 if Workspace.CurrentCamera then
-    Workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+    TrackConn(Workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
         if not resizePending and State.MenuOpen then
             resizePending = true
             task.delay(0.15, function()
                 resizePending = false
-                if State.MenuOpen then ApplyPlatformLayout() end
+                if ScreenGui.Parent and State.MenuOpen then
+                    ApplyPlatformLayout(nil, true)
+                end
             end)
         end
-    end)
+    end))
 end
 
 local function ApplyLanguage(langCode)
@@ -3143,9 +3231,9 @@ AddToggle(TabUtils, "Fix Lag (FPS Boost)", false, function(v)
         Lighting.GlobalShadows = false
         for _, obj in ipairs(Workspace:GetDescendants()) do
             if obj:IsA("BasePart") and obj.Material ~= Enum.Material.SmoothPlastic then
-                obj.Material = Enum.Material.SmoothPlastic
+                pcall(function() obj.Material = Enum.Material.SmoothPlastic end)
             elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") then
-                obj.Enabled = false
+                pcall(function() obj.Enabled = false end)
             end
         end
     end
@@ -3180,3 +3268,26 @@ task.spawn(function()
         end
     end
 end)
+
+local function CleanupAll()
+    for i = #Connections, 1, -1 do
+        pcall(function() Connections[i]:Disconnect() end)
+        Connections[i] = nil
+    end
+    for i = #espConns, 1, -1 do
+        pcall(function() espConns[i]:Disconnect() end)
+        espConns[i] = nil
+    end
+    if espFolder then
+        pcall(function() espFolder:Destroy() end)
+        espFolder = nil
+    end
+    local char = lp.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        local bv = hrp:FindFirstChild("FROST_FRUIT_HOVER")
+        if bv then pcall(function() bv:Destroy() end) end
+    end
+end
+_env.FROST_HUB_CLEANUP = CleanupAll
+ScreenGui.Destroying:Connect(CleanupAll)
