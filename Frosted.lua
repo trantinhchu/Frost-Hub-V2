@@ -5663,3 +5663,4 @@ local function CleanupAll()
 end
 _env.FROST_HUB_CLEANUP = CleanupAll
 ScreenGui.Destroying:Connect(CleanupAll)
+
